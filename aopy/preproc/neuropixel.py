@@ -392,6 +392,8 @@ def proc_neuropixel_spikes_concat(datadir,np_recorddir,ecube_files,kilosort_dir,
     
     if not 'concat' in Path(result_filename).name:
         raise ValueError('Include concat in the filename to know whether spikes are detected from concatenated data')
+    if version != 'kilosort4':
+        raise ValueError('Wrong kilosort version. Only kilosort4 is supported for concatenated data')
     
     # Load data and metadata from a single entry (not concatenated data)
     datatype = 'ap'
@@ -411,9 +413,6 @@ def proc_neuropixel_spikes_concat(datadir,np_recorddir,ecube_files,kilosort_dir,
     record_name = Path(np_recorddir).name
     ks_output_dir = Path(kilosort_dir)/concat_dir/f'port{port_number}'/'kilosort4'
     ks_output_dir_parsed = Path(kilosort_dir)/f'{record_name}_{concat_id}'/f'port{port_number}'/'kilosort4'
-
-    # you need to load temp_wh.dat file at each entry, not concatenated temp_wh.dat file
-    ks_output_dir_entry = Path(kilosort_dir)/np_recorddir.split('/')[-1]/f'port{port_number}'/'kilosort4'
         
     # synchronize spike times detected by kilosort with ecube timestamps
     spike_indices = np.load(ks_output_dir_parsed/'spike_times.npy')
@@ -424,11 +423,11 @@ def proc_neuropixel_spikes_concat(datadir,np_recorddir,ecube_files,kilosort_dir,
     spike_clusters = np.load(ks_output_dir_parsed/'spike_clusters.npy')
     sync_unit_times = preproc.classify_ks_unit(sync_spike_times, spike_clusters)
     
-    # spike waveforms (Use drift corrected ap band data from a single session, not concatenated session.)
+    # spike waveforms (Use only the section of this entry in drift corrected ap band data from the concatenated session)
     unit_times = preproc.classify_ks_unit(spike_times, spike_clusters) # Must be not-sync data
     templates = np.load(ks_output_dir/'templates.npy')
     channel_pos = np.stack([metadata['xpos'],metadata['ypos']]).T
-    drift_corrected_data = np.memmap(ks_output_dir_entry/'temp_wh.dat', dtype='int16', shape=data.shape)
+    drift_corrected_data = aodata.load_ks_concat_entry_data(kilosort_dir, concat_dir, record_name, port_number, data.shape[1])
 
     unit_waveforms, _, unit_pos = calc_ks_waveforms(drift_corrected_data, metadata['samplerate'], unit_times, templates, channel_pos, waveforms_nch=1)
     
