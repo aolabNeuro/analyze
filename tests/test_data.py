@@ -20,6 +20,7 @@ from matplotlib.testing.compare import compare_images
 import datetime
 import json
 import pickle
+import shutil
 from pathlib import Path
 
 test_dir = os.path.dirname(__file__)
@@ -358,6 +359,37 @@ class NeuropixelTest(unittest.TestCase):
         self.assertTrue(all(np.diff(on_times)>0)) # on_times should increaseb monotonically
         self.assertTrue(all(off_times - on_times)>0) # on_times precede off_times
         self.assertTrue(any(np.diff(on_times)>30)) # whether there is a 30s inteval between on_times
+
+    def test_load_ks_concat_entry_data(self):
+        date = '2023-06-27'
+        subject = 'test'
+        te_ids = ['0001', '0002']
+        port_number = 1
+        concat_dir = f'{date}_Neuropixel_{subject}_concat1'
+
+        # Concatenate two recordings in the tmp folder
+        kilosort_dir = os.path.join(write_dir, 'kilosort_concat_entry')
+        shutil.rmtree(kilosort_dir, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, kilosort_dir, ignore_errors=True)
+        preproc.concat_neuropixels(data_dir, kilosort_dir, subject, te_ids, date, port_number)
+
+        # Each entry loaded from the concatenated data should be the same as the original recording
+        for te_id in te_ids:
+            record_name = f'{date}_Neuropixel_{subject}_te{te_id}'
+            data, _ = load_neuropixel_data(data_dir, record_name, 'ap', port_number=port_number)
+            nch = data.samples.shape[1]
+            entry_data = load_ks_concat_entry_data(kilosort_dir, concat_dir, record_name, port_number, nch, filename='continuous.dat')
+            self.assertEqual(entry_data.shape, data.samples.shape)
+            np.testing.assert_array_equal(entry_data, data.samples)
+            del entry_data
+
+        # An entry that is not included in the concatenated data can't be loaded
+        self.assertRaises(ValueError, load_ks_concat_entry_data, kilosort_dir, concat_dir,
+                          f'{date}_Neuropixel_{subject}_te0003', port_number, nch, filename='continuous.dat')
+
+        # The file size must match the size of the concatenated data
+        self.assertRaises(ValueError, load_ks_concat_entry_data, kilosort_dir, concat_dir,
+                          record_name, port_number, nch - 1, filename='continuous.dat')
     
     def test_chanel_bank_name(self):
         record_dir = '2023-03-26_Neuropixel_beignet_te8921'

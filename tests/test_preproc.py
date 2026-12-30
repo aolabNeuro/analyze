@@ -1845,9 +1845,13 @@ class NeuropixelTests(unittest.TestCase):
         subject = 'test'
         np_recorddir1 = f'{date}_Neuropixel_{subject}_te0001'
         np_recorddir2 = f'{date}_Neuropixel_{subject}_te0002'
-        kilosort_dir = Path(data_dir)/'kilosort'
         te_ids = ['0001','0002']
         port_number = 1
+
+        # save concatenated data in the tmp folder, leaving the test data untouched
+        kilosort_dir = Path(write_dir)/'kilosort_concat_neuropixels'
+        shutil.rmtree(kilosort_dir, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, kilosort_dir, ignore_errors=True)
 
         # concatenate data
         concat_neuropixels(data_dir, kilosort_dir, subject, te_ids, date, port_number, max_memory_gb = 0.1)
@@ -1874,10 +1878,7 @@ class NeuropixelTests(unittest.TestCase):
         self.assertEqual(task_path[0], np_recorddir1)
         self.assertEqual(task_path[1], np_recorddir2)
 
-        # delete relevant files
-        del con_data
-        for item in concat_data_dir.iterdir():
-            item.unlink()
+        del con_data # release the memmap file so that the tmp folder can be deleted
             
     def test_parse_ksdata_entries(self):
         date = '2023-03-26'
@@ -1959,6 +1960,111 @@ class NeuropixelTests(unittest.TestCase):
             self.assertIn('spike_pos', metadata)
 
         result_filename.unlink() # delete preprocessed file
+
+    def test_preproc_spikes_concat(self):
+        date = '2024-08-27'
+        subject = 'test'
+        np_recorddir = f'{date}_Neuropixel_{subject}_te0001'
+        ecube_files = f'{date}_BMI3D_te0001'
+        concat_dir = f'{date}_Neuropixel_{subject}_concat1'
+        single_ks_dir = Path(data_dir)/'kilosort' # kilosort output of the single (not concatenated) session
+        port_numbers = [1,2]
+
+        # Build kilosort output of a concatenated session in the tmp folder, leaving the test data untouched.
+        # A dummy entry (te0000) is placed before te0001 so that te0001 doesn't begin at the head of the concatenated data
+        kilosort_dir = Path(write_dir)/'kilosort_concat'
+        shutil.rmtree(kilosort_dir, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, kilosort_dir, ignore_errors=True)
+        dummy_size = 1500
+        expected_nspikes = {}
+        for port_number in port_numbers:
+            ks_single = single_ks_dir/np_recorddir/f'port{port_number}'/'kilosort4'
+            data, _ = load_neuropixel_data(data_dir, np_recorddir, 'ap', port_number=port_number)
+            entry_size, nch = data.samples.shape
+
+            # The test recording is cropped, but spikes were detected from the whole recording.
+            # Only spikes within the cropped recording are used so that the concatenated data is consistent
+            spike_indices = np.load(ks_single/'spike_times.npy')
+            spike_clusters = np.load(ks_single/'spike_clusters.npy')
+            in_dummy = spike_indices < dummy_size
+            in_entry = spike_indices < entry_size
+            units, nspikes = np.unique(spike_clusters[in_entry], return_counts=True)
+            expected_nspikes[port_number] = {f'{unit}': n for unit, n in zip(units, nspikes)}
+
+            # Concatenated kilosort output. Templates and labels are common across all entries
+            concat_port = kilosort_dir/concat_dir/f'port{port_number}'
+            ks_concat = concat_port/'kilosort4'
+            os.makedirs(ks_concat)
+            np.save(ks_concat/'spike_times.npy', np.concatenate([spike_indices[in_dummy], spike_indices[in_entry] + dummy_size]))
+            np.save(ks_concat/'spike_clusters.npy', np.concatenate([spike_clusters[in_dummy], spike_clusters[in_entry]]))
+            shutil.copy(ks_single/'templates.npy', ks_concat)
+            shutil.copy(ks_single/'cluster_KSLabel.tsv', ks_concat)
+            np.save(concat_port/'datasize_entry.npy', np.array([dummy_size, entry_size]))
+            np.save(concat_port/'task_path.npy', np.array([f'{date}_Neuropixel_{subject}_te0000', np_recorddir]))
+
+            # Concatenated drift corrected data
+            temp_wh = np.memmap(ks_single/'temp_wh.dat', dtype='int16', mode='r', shape=(entry_size, nch))
+            with open(ks_concat/'temp_wh.dat', 'wb') as f:
+                np.random.randint(-100, 100, (dummy_size, nch)).astype('int16').tofile(f)
+                temp_wh.tofile(f)
+            del temp_wh
+
+            # Parse concatenated spikes into each entry
+            parse_ksdata_entries(kilosort_dir, concat_dir, port_number)
+
+        save_dir = Path(write_dir)/subject
+        os.makedirs(save_dir, exist_ok=True)
+        concat_filename = aodata.get_preprocessed_filename(subject, '0001', date, 'spike_concat1')
+        single_filename = aodata.get_preprocessed_filename(subject, '0001', date, 'spike')
+        for filename in [concat_filename, single_filename]:
+            (save_dir/filename).unlink(missing_ok=True)
+            self.addCleanup((save_dir/filename).unlink, missing_ok=True)
+
+        # The filename must tell that spikes were detected from concatenated data
+        self.assertRaises(ValueError, proc_neuropixel_spikes_concat, data_dir, np_recorddir, ecube_files,
+                          kilosort_dir, 1, save_dir/single_filename, concat_dir)
+        self.assertFalse((save_dir/single_filename).exists())
+
+        # Only kilosort4 is supported for concatenated data
+        self.assertRaises(ValueError, proc_neuropixel_spikes_concat, data_dir, np_recorddir, ecube_files,
+                          kilosort_dir, 1, save_dir/concat_filename, concat_dir, version='kilosort2.5')
+        self.assertFalse((save_dir/concat_filename).exists())
+
+        for port_number in port_numbers:
+            _, _, metadata = proc_neuropixel_spikes_concat(data_dir, np_recorddir, ecube_files, kilosort_dir,
+                                                           port_number, save_dir/concat_filename, concat_dir)
+            aodata.save_hdf(save_dir, concat_filename, metadata, f'drive{port_number}/metadata', append=True)
+            spikes, metadata = load_preproc_spike_data(write_dir, subject, '0001', date, drive_number=port_number,
+                                                       concat_number=1, cached=False)
+            waveforms = load_spike_waveforms(write_dir, subject, '0001', date, drive_number=port_number,
+                                             concat_number=1, cached=False)
+            self.assertIn('sync_timestamps', metadata)
+            self.assertIn('spike_pos', metadata)
+
+            # Only spikes parsed into te0001 should be saved
+            self.assertEqual({unit: len(times) for unit, times in spikes.items()}, expected_nspikes[port_number])
+            self.assertEqual(waveforms.keys(), spikes.keys())
+            self.assertEqual(metadata['spike_pos'].keys(), spikes.keys())
+            np.testing.assert_array_equal(metadata['unique_label'], np.sort([int(unit) for unit in spikes.keys()]))
+
+            # Spikes in te0001 are the first spikes of each unit in the single session,
+            # so the result must be the same as the first part of the result of proc_neuropixel_spikes
+            _, _, single_metadata = proc_neuropixel_spikes(data_dir, np_recorddir, ecube_files, single_ks_dir,
+                                                           port_number, save_dir/single_filename)
+            aodata.save_hdf(save_dir, single_filename, single_metadata, f'drive{port_number}/metadata', append=True)
+            single_spikes, single_metadata = load_preproc_spike_data(write_dir, subject, '0001', date, drive_number=port_number,
+                                                                     concat_number=None, cached=False)
+            single_waveforms = load_spike_waveforms(write_dir, subject, '0001', date, drive_number=port_number, cached=False)
+            n_valid_waveforms = 0
+            for unit in spikes.keys():
+                nspikes = len(spikes[unit])
+                np.testing.assert_allclose(spikes[unit], single_spikes[unit][:nspikes])
+                np.testing.assert_allclose(waveforms[unit], single_waveforms[unit][:nspikes])
+                np.testing.assert_allclose(metadata['spike_pos'][unit], single_metadata['spike_pos'][unit])
+                n_valid_waveforms += np.sum(~np.isnan(waveforms[unit]).any(axis=(1,2)))
+            self.assertGreater(n_valid_waveforms, 0) # waveforms must be compared by actual values, not only by nan
+            np.testing.assert_array_equal(metadata['ks_label'], single_metadata['ks_label'])
+            np.testing.assert_allclose(metadata['sync_timestamps'], single_metadata['sync_timestamps'])
         
     def test_preproc_ts(self):
         np_recorddir = '2024-08-27_Neuropixel_test_te0001'

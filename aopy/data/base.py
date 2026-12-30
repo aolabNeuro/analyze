@@ -326,7 +326,7 @@ def load_preproc_ap_data(preproc_dir, subject, te_id, date, drive_number=None, c
     metadata = load_hdf_group(preproc_dir, filename, os.path.join(data_group, 'ap_metadata'), cached=cached)
     return data, metadata
 
-def load_preproc_spike_data(preproc_dir, subject, te_id, date, drive_number=1, cached=True):
+def load_preproc_spike_data(preproc_dir, subject, te_id, date, drive_number=1, concat_number=None, cached=True):
     '''
     Loads spike data from a preprocessed file.
 
@@ -336,20 +336,26 @@ def load_preproc_spike_data(preproc_dir, subject, te_id, date, drive_number=1, c
         te_id (int): Block number of Task entry object 
         date (str): Date of recording
         drive_number (int): drive number for multiple recordings. 1-based indexing.
+        concat_number (int, optional): concatenation number to load spikes detected from concatenated data.
+            If None, waveforms of spikes detected from a single session are loaded (default None)        
         cached (bool, optional): whether to allow loading cached version of data (default True)
         
     Returns:
         dict: spike data
         dict: Dictionary of spike metadata
     '''
-    filename = get_preprocessed_filename(subject, te_id, date,'spike')
+
+    if concat_number:
+        filename = get_preprocessed_filename(subject, te_id, date,f'spike_concat{concat_number}')
+    else:
+        filename = get_preprocessed_filename(subject, te_id, date,'spike')
     preproc_dir = os.path.join(preproc_dir, subject)
     spikes =load_hdf_group(preproc_dir, filename, f'drive{drive_number}/spikes', cached=cached)
     metadata = load_hdf_group(preproc_dir, filename, f'drive{drive_number}/metadata', cached=cached)
     
     return spikes, metadata
 
-def load_spike_waveforms(preproc_dir, subject, te_id, date, drive_number=1, cached=True):
+def load_spike_waveforms(preproc_dir, subject, te_id, date, drive_number=1, concat_number=None, cached=True):
     '''
     Loads spike waveforms from a preprocessed file.
 
@@ -359,12 +365,17 @@ def load_spike_waveforms(preproc_dir, subject, te_id, date, drive_number=1, cach
         te_id (int): Block number of Task entry object 
         date (str): Date of recording
         drive_number (int): drive number for multiple recordings. 1-based indexing.
+        concat_number (int, optional): concatenation number to load spikes detected from concatenated data.
+            If None, waveforms of spikes detected from a single session are loaded (default None)
         cached (bool, optional): whether to allow loading cached version of data (default True)
         
     Returns:
         dict: spike waveforms
     '''
-    filename = get_preprocessed_filename(subject, te_id, date, 'spike')
+    if concat_number:
+        filename = get_preprocessed_filename(subject, te_id, date, f'spike_concat{concat_number}')
+    else:
+        filename = get_preprocessed_filename(subject, te_id, date, 'spike')
     preproc_dir = os.path.join(preproc_dir, subject)
     waveforms = load_hdf_group(preproc_dir, filename, f'drive{drive_number}/waveforms', cached=cached)
 

@@ -225,6 +225,46 @@ def load_parsed_ksdata(kilosort_dir, data_dir):
     
     return spike_indices, spike_clusters, ks_label
 
+def load_ks_concat_entry_data(kilosort_dir, concat_dir, record_name, port_number, nch, filename='kilosort4/temp_wh.dat', dtype='int16'):
+    '''
+    Load time series data of a single task entry from a binary file of concatenated data without loading the other entries.
+    The entry is located in the file by datasize_entry.npy and task_path.npy, which are saved when data is concatenated.
+    
+    Args:
+        kilosort_dir (str): kilosort directory (ex. '/data/preprocessed/kilosort')
+        concat_dir (str): data directory that contains concatenated data (ex. '2023-06-30_Neuropixel_affi_concat1')
+        record_name (str): data folder name of the task entry to load (ex. '2023-06-30_Neuropixel_affi_te9847')
+        port_number (int): port number which a probe is connected to. natural number from 1 to 4.
+        nch (int): the number of channels in the binary file
+        filename (str, optional): binary file of concatenated data relative to the port folder.
+            Default is 'kilosort4/temp_wh.dat', which is drift corrected data saved by kilosort4.
+        dtype (str, optional): dtype of the binary file. Default is int16.
+        
+    Returns:
+        (nt, nch): read-only memory mapped time series data of the task entry
+    '''
+    
+    # Load datasize of each entry and filename
+    port_path = os.path.join(kilosort_dir, concat_dir, f'port{port_number}')
+    datasize_entry = np.load(os.path.join(port_path, 'datasize_entry.npy'))
+    task_paths = np.load(os.path.join(port_path, 'task_path.npy'))
+
+    # Find where the entry is located in the concatenated data
+    entry_idx = np.where(task_paths == record_name)[0]
+    if len(entry_idx) != 1:
+        raise ValueError(f'{record_name} must be included once in {concat_dir}, but is included {len(entry_idx)} times')
+    entry_idx = entry_idx[0]
+
+    # Check if the file has the same size as the concatenated data
+    data_path = os.path.join(port_path, filename)
+    itemsize = np.dtype(dtype).itemsize
+    if os.path.getsize(data_path) != int(np.sum(datasize_entry))*nch*itemsize:
+        raise ValueError(f'The size of {data_path} is different from the size of the concatenated data')
+
+    # Load only the section of the entry
+    offset = int(np.sum(datasize_entry[:entry_idx]))*nch*itemsize # in bytes
+    return np.memmap(data_path, dtype=dtype, mode='r', offset=offset, shape=(int(datasize_entry[entry_idx]), nch))
+
 def get_channel_bank_name(ch_bank_data, ch_config_dir ='/data/channel_config_np', filename='channel_bank.npy'):
     '''
     Get the information about which channels are used for recording. This function assumes channel configuration is either of below,
