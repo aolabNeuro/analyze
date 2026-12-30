@@ -368,6 +368,97 @@ def proc_neuropixel_spikes(datadir,np_recorddir,ecube_files,kilosort_dir,port_nu
     
     return spike_group, waveform_group, metadata
 
+def proc_neuropixel_spikes_concat(datadir,np_recorddir,ecube_files,kilosort_dir,port_number,result_filename,concat_dir,node_idx=0,ex_idx=0,version='kilosort4'):
+    
+    '''
+    Process neuropixel data saved by openephys:
+        Computes syncronized timestamps. if datatype is 'ap', computes spike times and waveforms.
+        
+    Args:
+        datadir (str): data directory where the data files are located
+        np_recorddir (str): data folder where 1 experiment data is saved
+        ecube_files (dict): dictionary of filenames indexed by system
+        kilosort_dir (str): data folder where preprocessed data of kilosort is saved
+        port_number (int): port number which a probe is connected to. natural number from 1 to 4.
+        result_filename (str): where to store the processed result
+        concat_dir (str): data folder where concatenated data are located
+        node_idx (int): record node index. this is usually 0.
+        ex_idx (int): experiment index. this is usually 0.
+        version (str, optional): kilosort version, 'kilosort4' is permitted
+
+    Returns:
+        None
+    '''  
+    
+    if not 'concat' in Path(result_filename).name:
+        raise ValueError('Include concat in the filename to know whether spikes are detected from concatenated data')
+    
+    # Load data and metadata from a single entry (not concatenated data)
+    datatype = 'ap'
+    data_object, metadata = aodata.load_neuropixel_data(datadir,np_recorddir,datatype=datatype,node_idx=node_idx,ex_idx=ex_idx,port_number=port_number)
+    data = data_object.samples
+    metadata['samplerate'] = int(metadata.pop('sample_rate'))
+
+    # Syncronize timestamps in neuropixels to timestamps in ecube using data from a single entry (not concatenated data)
+    raw_timestamp = np.arange(data.shape[0])/metadata['samplerate']
+    on_times_np, off_times_np = aodata.get_neuropixel_digital_input_times(datadir,np_recorddir,datatype=datatype,port_number=port_number)
+    on_times_ecube, off_times_ecube = aodata.get_ecube_digital_input_times(datadir,ecube_files,ch=-1)
+    sync_timestamps,_ = preproc.sync_neuropixel_ecube(raw_timestamp,on_times_np,off_times_np,on_times_ecube,off_times_ecube,bar_duration=0.0185,verbose=True)
+
+    # Specify kilosort directory to preprocess spike data
+    metadata['kilosort_version'] = version
+    concat_id = concat_dir.split('_')[-1]
+    record_name = Path(np_recorddir).name
+    ks_output_dir = Path(kilosort_dir)/concat_dir/f'port{port_number}'/'kilosort4'
+    ks_output_dir_parsed = Path(kilosort_dir)/f'{record_name}_{concat_id}'/f'port{port_number}'/'kilosort4'
+
+    # you need to load temp_wh.dat file at each entry, not concatenated temp_wh.dat file
+    ks_output_dir_entry = Path(kilosort_dir)/np_recorddir.split('/')[-1]/f'port{port_number}'/'kilosort4'
+        
+    # synchronize spike times detected by kilosort with ecube timestamps
+    spike_indices = np.load(ks_output_dir_parsed/'spike_times.npy')
+    spike_times = spike_indices/metadata['samplerate']
+    sync_spike_times, _ = preproc.sync_neuropixel_ecube(spike_times,on_times_np,off_times_np,on_times_ecube,off_times_ecube,bar_duration=0.0185)
+
+    # classify spikes into clusters
+    spike_clusters = np.load(ks_output_dir_parsed/'spike_clusters.npy')
+    sync_unit_times = preproc.classify_ks_unit(sync_spike_times, spike_clusters)
+    
+    # spike waveforms (Use drift corrected ap band data from a single session, not concatenated session.)
+    unit_times = preproc.classify_ks_unit(spike_times, spike_clusters) # Must be not-sync data
+    templates = np.load(ks_output_dir/'templates.npy')
+    channel_pos = np.stack([metadata['xpos'],metadata['ypos']]).T
+    drift_corrected_data = np.memmap(ks_output_dir_entry/'temp_wh.dat', dtype='int16', shape=data.shape)
+
+    unit_waveforms, _, unit_pos = calc_ks_waveforms(drift_corrected_data, metadata['samplerate'], unit_times, templates, channel_pos, waveforms_nch=1)
+    
+    # Save kilosort label in metadata
+    ks_label = np.genfromtxt(ks_output_dir/'cluster_KSLabel.tsv',skip_header=1,dtype=h5py.special_dtype(vlen=str))
+    ks_label = np.array(ks_label, dtype=h5py.special_dtype(vlen=str))
+    
+    # save all data into hdf file
+    hdf = h5py.File(result_filename, 'a', track_order=True)
+    spike_group = hdf.create_group(f'drive{port_number}/spikes', track_order=True)
+    waveform_group = hdf.create_group(f'drive{port_number}/waveforms', track_order=True)
+
+    for iunit in np.unique(spike_clusters):
+        spike_group.create_dataset(f'{iunit}',data=sync_unit_times[f'{iunit}'])
+        waveform_group.create_dataset(f'{iunit}',data=unit_waveforms[f'{iunit}'])
+    hdf.close()
+
+    # organize metadata
+    metadata['n_samples'] = data.shape[0]
+    metadata['n_channels'] = metadata.pop('num_channels')
+    metadata['microvoltsperbit'] = metadata.pop('bit_volts')
+    metadata['voltsperbit'] = list(1e-6*np.array(metadata['microvoltsperbit']))
+    metadata['ap_samplerate'] = 1/(sync_timestamps[1]-sync_timestamps[0])
+    metadata['sync_timestamps'] = sync_timestamps    
+    metadata['unique_label'] = np.unique(spike_clusters)
+    metadata['spike_pos'] = {unit_number: unit_pos[f'{unit_number}'].tolist() for unit_number in unit_pos.keys()}
+    metadata['ks_label'] = ks_label
+    
+    return spike_group, waveform_group, metadata
+
 def proc_neuropixel_ts(datadir,np_recorddir,ecube_files,kilosort_dir,datatype,port_number,result_filename,delete_file=True,node_idx=0,ex_idx=0,max_memory_gb=1., max_memory_gb_destriping=1.):
     '''
     Prerocess neuropixels time-series data saved by openephys. 
