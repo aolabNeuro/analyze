@@ -184,6 +184,10 @@ class TestDigitalCalc(unittest.TestCase):
         channels = range(16,24)
         mask = convert_channels_to_mask(channels)
         self.assertEqual(mask, 0xff0000)
+        # more than 53 channels (float64 precision limit)
+        self.assertEqual(convert_channels_to_mask(range(54)), (1 << 54) - 1)
+        self.assertEqual(convert_channels_to_mask(range(64)), (1 << 64) - 1)
+        self.assertEqual(convert_channels_to_mask([0, 63]), (1 << 63) | 1)
 
     def test_digital_to_channels(self):
         testdata = [0b0110100001011100101100000100011001010001101110101001000100111000, 0xff0ff00fffffff0f]

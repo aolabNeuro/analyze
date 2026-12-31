@@ -259,7 +259,8 @@ def convert_channels_to_mask(channels):
         channels = np.array(channels)
         flags = np.zeros(64, dtype=int)
         flags[channels] = 1
-        return int(np.dot(np.array([2**i for i in range(64)]), flags))
+        # sum as python ints; np.dot goes through float64 and loses bits above 2**53
+        return sum(1 << i for i in range(64) if flags[i])
     except:
         
         # Single channel
